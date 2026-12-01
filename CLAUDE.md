@@ -104,3 +104,4 @@ Commands, flags and reasons: `docs/agents/workflow.md`. The quoted names below a
 - One worktree and branch per area, under `.worktrees/` of the main checkout, never next to it ("Worktrees").
 - Logs and scratch files go to your scratch folder or `~/.cache/al-runtime/`, never the repo root ("Logs and shell hygiene").
 - Working method: `docs/agents/brief.md`. What review keeps finding: `docs/agents/recurring-findings.md`.
+- Server1 is the owner's laptop and is suspended in transit (every suspend is in `/coord/host/sleep.jsonl`, UTC): a timed run that overlaps a suspend (gate, landing, perf check, benchmark, a test that hit its time limit) is void. Re-run it; never score it, report it as a failure, or file it as flaky or slow (owner, 2026-12-01).
