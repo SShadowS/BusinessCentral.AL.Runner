@@ -43,4 +43,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends linux-perf gdb 
     && rm -rf /var/lib/apt/lists/* && perf --version && gdb --version | head -n 1
 RUN CARGO_HOME=/opt/cargo cargo install samply --version 0.13.1 --locked \
     && rm -rf /opt/cargo/registry /opt/cargo/git && chown -R dev:dev /opt/cargo && samply --version
+# No systemd-run: the container has no systemd user session (no /run/user, no DBUS), so
+# `systemd-run --user` always fails. tools/neighbor-diff.sh then takes its own branch without systemd-run;
+# the container's docker memory limit (project.yaml) is the cap instead. Live since 2026-11-22.
+RUN if [ -e /usr/bin/systemd-run ]; then mv /usr/bin/systemd-run /usr/bin/systemd-run.no-user-session; fi
 # ends as root: the base entrypoint drops to dev
