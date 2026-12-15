@@ -170,6 +170,8 @@ fn other_targets_keep_their_answer() {
         ("S/1 T/1 T/2 fresh insert", "written|"),
         ("own T/1 T/2 insert transfer", "written|"),
         ("S/1 T/1 lock findset insert transfer", "written|"),
+        ("S/1 version T/2 findset insert transfer", "written|"),
+        ("S/1 T/1 othercompany T/2 findset insert transfer", "written|"),
     ]);
 }
 
@@ -184,8 +186,6 @@ fn an_unmeasured_batch_refuses() {
         ("S/1 mod:S/1 T/1 T/2 findset insert transfer", REFUSED),
         ("S/1 T/1 T/2 findfirst findset insert transfer", REFUSED),
         ("S/1 versionref T/2 findset insert transfer", REFUSED),
-        ("S/1 version T/2 findset insert transfer", REFUSED),
-        ("S/1 T/1 othercompany T/2 findset insert transfer", REFUSED),
     ]);
 }
 

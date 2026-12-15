@@ -156,6 +156,7 @@ mod impact_trace;
 mod implied_dependency_order;
 mod in_case_matrix;
 mod in_precedence;
+mod insert_queue_other_sends;
 mod integer_char_literal;
 mod integer_to_text;
 mod interfaces;

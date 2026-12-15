@@ -64,6 +64,7 @@
 
 use super::*;
 use crate::state::WriteOfAl;
+use al_builtins::assumptions::{Assumption, assume};
 
 /// Rows the queue holds when it is sent.
 const SEND_AT: usize = 5;
@@ -566,11 +567,25 @@ impl Session {
         }
     }
 
-    /// Code read the SystemRowVersion `version` of a buffer of `table`. While that row waits, the read sends the queue on BC
-    /// (RowVersionBulkFlush.al:24-27 of corpus PR 1831, merged, not pinned). Here the rows stay and go out in no measured shape.
+    /// Code read the SystemRowVersion `version` of a buffer of `table`. While that row waits, the read sends the queue
+    /// (RowVersionBulkFlush.al:24-27 of corpus PR 1831, through a Record variable; also in a copy of the Insert's buffer). With an
+    /// Insert error deferred the queue stays: whether the read raises it is not measured.
     pub(crate) fn note_version_read_of_queue(&mut self, table: u32, company: &Option<String>, version: i64) {
-        if let Some(q) = (self.tx.open.insert_buffer.iter_mut()).find(|q| q.holds(table, company, version)) {
-            q.plain = false;
+        if self.pages.bg_worker.is_some() {
+            return;
+        }
+        if let Some(i) = (self.tx.open.insert_buffer.iter()).position(|q| q.holds(table, company, version)) {
+            self.send_marked_queue(i, true);
+        }
+    }
+
+    /// Marks the batch that waits in the queue at `i` as in no measured shape, and sends it when `sends`
+    /// (assumption `insert-queue-other-sends`), unless an Insert error is deferred.
+    fn send_marked_queue(&mut self, i: usize, sends: bool) {
+        self.tx.open.insert_buffer[i].plain = false;
+        if sends && self.tx.open.deferred_insert.is_none() && !self.tx.open.insert_buffer[i].keys.is_empty() {
+            assume(Assumption::InsertQueueOtherSends);
+            self.send_queue(i);
         }
     }
 
@@ -585,13 +600,14 @@ impl Session {
         }
     }
 
-    /// A queued Insert into `company` sends the rows that wait for another company on BC, of any table, and a Get of `table` those
-    /// of `table` (RowVersionBulkFlush.al:32-37 and :49-52 of corpus PR 1831, merged, not pinned); another read or write of
-    /// `table` is not measured. Here the rows stay and go out in no measured shape.
-    fn mark_other_companies(&mut self, queued: bool, table: u32, company: &Option<String>) {
-        for q in self.tx.open.insert_buffer.iter_mut() {
+    /// What `method` on `table` in `company` does to the rows that wait for another company: a queued Insert sends them, of any
+    /// table, and a Get sends those of `table` (RowVersionBulkFlush.al:32-37 and :49-52 of corpus PR 1831). Whether another read
+    /// or write of `table` does is not measured: the rows stay, and go out in no measured shape.
+    fn send_other_companies(&mut self, method: RecordOp, queued: bool, table: u32, company: &Option<String>) {
+        for i in 0..self.tx.open.insert_buffer.len() {
+            let q = &self.tx.open.insert_buffer[i];
             if q.company != *company && (queued || q.table == table) {
-                q.plain = false;
+                self.send_marked_queue(i, queued || method == RecordOp::Get);
             }
         }
     }
@@ -706,7 +722,7 @@ impl Session {
             }
             return r;
         }
-        self.mark_other_companies(insert == InsertKind::Queued, table, &company);
+        self.send_other_companies(method, insert == InsertKind::Queued, table, &company);
         if insert != InsertKind::Queued || r.is_err() {
             // A read or a write of the table, a guarded Insert or a failed one sends what is queued.
             if let Some(i) = self.tx.open.insert_buffer.iter().position(of_table) {

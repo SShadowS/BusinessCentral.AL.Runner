@@ -7,7 +7,7 @@ NFB Tests::Cell_LockTableAfter	ASSUMED failed-insert-target-batched (corpus PR 2
 NFB Tests::Cell_CommitThenLockTable	ASSUMED failed-insert-target-batched (corpus PR 2275)
 NFB Tests::Cell_LockTableThenCommit	ASSUMED failed-insert-target-batched (corpus PR 2275)
 NFB Tests::Cell_TargetLast_Committed	ASSUMED failed-insert-target-batched (corpus PR 2275)
-NFB Tests::Sent_VersionReadBetween	REFUSED Modify after a failed Insert of a NFB Row buffer older than the row, which was inserted in one batch with a later row
+NFB Tests::Sent_VersionReadBetween	ASSUMED insert-queue-other-sends (corpus PR 1831)
 NFB Tests::Rows_InsertTrue	REFUSED Modify after a failed Insert of a NFB Row buffer older than the row, which was inserted in one batch with a later row
 NFB Tests::Rows_Eight	REFUSED Modify after a failed Insert of a NFB Row buffer older than the row, which was inserted in one batch with a later row
 NFB Tests::Before_DeleteAll	REFUSED Modify after a failed Insert of a NFB Row buffer older than the row, which was inserted in one batch with a later row
