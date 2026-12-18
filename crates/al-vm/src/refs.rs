@@ -328,9 +328,9 @@ fn field_order(s: &Session, t: &TableDef) -> FieldOrder {
 
 /// The table extensions of `table` by file and then by place in the file (`Program::table_extension_order`), empty for a table with one,
 /// when the cells measure their shape. `None` keeps main's order: no cell measures the shape, or one of `used` (the extensions that
-/// declare a field) is not among them (review of pull request 10899, LOW 2). A table with TableType = Temporary has `None` too, also with
-/// one extension or none: no cell reads its order yet (Order_TableTypeTemporary of corpus PR 2321 is to come; review of pull request
-/// 10891, HIGH 1).
+/// declare a field or a key) is not among them (review of pull request 10899, LOW 2). A table with TableType = Temporary has `None` too,
+/// also with one extension or none: no cell reads the order of its fields or keys yet (Order_TableTypeTemporary of corpus PR 2321 is to
+/// come; review of pull request 10891, HIGH 1, and of pull request 10899, round 2, HIGH 2).
 fn extension_places(s: &Session, table: u32, mut used: impl Iterator<Item = u32>) -> Option<&[u32]> {
     if s.engine.object_facts[table as usize].temporary() {
         return None;
@@ -346,6 +346,49 @@ fn extension_places(s: &Session, table: u32, mut used: impl Iterator<Item = u32>
 /// The place of table extension `ext` in `by_file` ([`extension_places`]); 0 for the one extension of a table.
 fn place_in(by_file: &[u32], ext: u32) -> usize {
     by_file.iter().position(|&x| x == ext).unwrap_or(0)
+}
+
+/// How `RecordRef.KeyIndex` numbers the declared keys of a table.
+#[derive(Debug, Default)]
+pub(crate) struct KeyOrder {
+    /// The position in the keys of the table of each key, by its number less one. Empty: the numbers are the positions.
+    keys: Box<[usize]>,
+}
+
+impl KeyOrder {
+    /// The position of the key with number `index + 1`. The hidden key on SystemId keeps its place after the declared ones. A moved key
+    /// rests on the assumption.
+    fn position(&self, index: usize) -> usize {
+        let to = self.keys.get(index).copied().unwrap_or(index);
+        if to != index {
+            al_builtins::assumptions::assume(al_builtins::assumptions::Assumption::RecordRefKeyIndexOrder);
+        }
+        to
+    }
+}
+
+/// [`KeyOrder`] of `t`, worked out once per table as [`enumerable_fields`] is.
+fn key_numbers<'a>(s: &'a Session, t: &TableDef) -> &'a KeyOrder {
+    s.engine.key_numbers[t.object as usize].get_or_init(|| key_order(s, t))
+}
+
+/// The keys of the table come first, as declared, then those of its table extensions: several of one app by their file and then by their
+/// place in it, as their fields do (corpus PR 2338 (open), table-objects/extensions/extension-list-order/ExtensionListOrder.al: Keys_OneFile
+/// and Keys_Files). The keys of an extension stay as declared. Where no cell measures the shape ([`extension_places`]: also a table with
+/// TableType = Temporary) the keys keep the order of the program, as on main.
+fn key_order(s: &Session, t: &TableDef) -> KeyOrder {
+    let table = &s.engine.program.objects[t.object as usize];
+    let Some(schema) = &table.table else {
+        return KeyOrder::default();
+    };
+    // The table extension that declares a key.
+    let extension = |k: usize| (schema.key_declared_in.get(k).copied().flatten()).filter(|&o| o != t.object);
+    let mut keys: Vec<usize> = (0..schema.keys.len()).collect();
+    let Some(by_file) = extension_places(s, t.object, keys.iter().filter_map(|&k| extension(k))) else {
+        return KeyOrder::default();
+    };
+    keys.sort_by_cached_key(|&k| (extension(k).map(|e| place_in(by_file, e)), k));
+    KeyOrder { keys: keys.into() }
 }
 
 impl Session {
@@ -1526,18 +1569,7 @@ impl Session {
             "KeyCount" => Ok(Value::Integer(key_count(&self.base_table(&t)) as i32)),
             "CurrentKey" => self.record_meta_op(RecordOp::CurrentKey, &rec, &t, args),
             "CurrentKeyIndex" => self.current_key_index(&rec, &t, args),
-            "KeyIndex" => {
-                let i = int_arg(args, 0)?;
-                match usize::try_from(i - 1)
-                    .ok()
-                    .filter(|k| *k < key_count(&self.base_table(&t)))
-                {
-                    Some(k) => Ok(handle("KeyRef", LibraryValue::KeyRef(rec, k))),
-                    None => unsupported(format!(
-                        "RecordRef.KeyIndex({i}) out of range (error text not pinned yet)"
-                    )),
-                }
-            }
+            "KeyIndex" => self.key_index(rec, &t, args),
             // Doc (RecordRef.SetTable): the record variable takes the ref's buffer and
             // filters. The corpus pins that the Record's old buffer does not flow into the
             // ref (corpus:"Test RecordRef GetSetTable"/RecordRef_SetTable_FieldRef_ReturnsDefault_WithoutFind, corpus:"Test RecordRef GetSetTable"/RecordRef_SetTable_SetRangeFindFirst_LoadsData).
@@ -1546,10 +1578,31 @@ impl Session {
         }
     }
 
+    /// `RecordRef.KeyIndex(Index)`: the key with number `Index` by [`key_numbers`].
+    fn key_index(&self, rec: Rec, t: &TableDef, args: &[Value]) -> Result<Value, Signal> {
+        let i = int_arg(args, 0)?;
+        match usize::try_from(i - 1)
+            .ok()
+            .filter(|k| *k < key_count(&self.base_table(t)))
+        {
+            Some(k) => Ok(handle(
+                "KeyRef",
+                LibraryValue::KeyRef(rec, key_numbers(self, t).position(k)),
+            )),
+            None => unsupported(format!(
+                "RecordRef.KeyIndex({i}) out of range (error text not pinned yet)"
+            )),
+        }
+    }
+
     /// `RecordRef.CurrentKeyIndex([NewIndex])`.
     /// corpus:"Probe RecordRef Key Index"/CurrentKeyIndex_NumbersTheKeysAndTheHiddenSystemIdKey, corpus:"Probe RecordRef Key Index"/CurrentKeyIndex_OutsideTheKeys_RaisesKeyNotFound, corpus:"Probe RecordRef Key Index"/CurrentKeyIndex_KeepsTheDirection_AndResetGoesBackToTheFirstKey, corpus:"Probe RecordRef Key Index"/CurrentKeyIndex_AfterGetTable_FollowsTheRecordsCurrentKey, corpus:"Probe RecordRef Key Index"/SeedComposite. Keys number from 1 in
     /// declaration order and the hidden SystemId key is last; an index outside them raises
-    /// DB:KeyNotFound; a current key of fields no declared key starts with reports -1.
+    /// DB:KeyNotFound; a current key of fields no declared key starts with reports -1. The order of the program, as on main, to select a
+    /// key and to tell the current one, also where [`Self::key_index`] numbers the keys of extensions by file: no cell reads
+    /// CurrentKeyIndex there yet (review of pull request 10899, round 1, HIGH 3). So there `KeyIndex(n)` and `CurrentKeyIndex(n)` can name
+    /// different keys until the CurrentKeyIndex cells, to come in corpus PR 2338, are measured; those cells decide which numbering both
+    /// follow.
     fn current_key_index(&self, rec: &Rec, t: &TableDef, args: &[Value]) -> Result<Value, Signal> {
         let bt = self.base_table(t);
         let base = bt.keys.len();
