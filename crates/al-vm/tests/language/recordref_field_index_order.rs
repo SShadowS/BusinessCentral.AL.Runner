@@ -374,6 +374,125 @@ fn the_folders_are_parts_of_one_string_on_every_host() {
     assert_eq!(order_of_files(files.collect()), order);
 }
 
+/// The codeunit of [`keys_of_files`]: `At(n)` is the first field of `KeyIndex(n)`, `Select(n)` the `CurrentKey` after `CurrentKeyIndex(n)`,
+/// `Tell` the `CurrentKeyIndex` after `SetCurrentKey` and `GetTable`.
+const KEYS: &str = r#"
+codeunit 69890 C
+{
+    procedure At(Index: Integer): Text
+    var RR: RecordRef; KR: KeyRef;
+    begin
+        RR.Open(Database::"FIO Keys");
+        KR := RR.KeyIndex(Index);
+        exit(Format(KR.FieldIndex(1).Number(), 0, 9));
+    end;
+
+    procedure Select(Index: Integer): Text
+    var RR: RecordRef;
+    begin
+        RR.Open(Database::"FIO Keys");
+        RR.CurrentKeyIndex(Index);
+        exit(RR.CurrentKey());
+    end;
+
+    procedure Tell(Field: Integer): Text
+    var RR: RecordRef; R: Record "FIO Keys";
+    begin
+        if Field = 1 then R.SetCurrentKey(F69891) else R.SetCurrentKey(F69892);
+        RR.GetTable(R);
+        exit(Format(RR.CurrentKeyIndex(), 0, 9));
+    end;
+
+    procedure At1(): Text begin exit(At(1)); end;
+    procedure At2(): Text begin exit(At(2)); end;
+    procedure At3(): Text begin exit(At(3)); end;
+    procedure At4(): Text begin exit(At(4)); end;
+    procedure At5(): Text begin exit(At(5)); end;
+    procedure Select2(): Text begin exit(Select(2)); end;
+    procedure Select4(): Text begin exit(Select(4)); end;
+    procedure TellAlpha(): Text begin exit(Tell(1)); end;
+    procedure TellBeta(): Text begin exit(Tell(2)); end;
+}"#;
+
+/// Table "FIO Keys" with the properties `properties` and one key, and three extensions of its app with one field and one key each, in
+/// `Beta.al`, `alpha.al` and `gamma.al`: by file, case alike, alpha (69891), Beta (69892), gamma (69893); by the bytes of the paths, as
+/// the program holds them, Beta, alpha, gamma. With the codeunit [`KEYS`].
+fn keys_of_files(properties: &str) -> al_testkit::Built {
+    let ext = |id: u32, name: &str| {
+        format!(
+            r#"tableextension {id} "FIO {name}" extends "FIO Keys" {{ fields {{ field({id}; F{id}; Integer) {{ }} }} keys {{ key(K{id}; F{id}) {{ }} }} }}"#
+        )
+    };
+    let table = format!(
+        r#"table 69890 "FIO Keys" {{ {properties} fields {{ field(1; Id; Integer) {{ }} }} keys {{ key(PK; Id) {{ }} }} }}"#
+    );
+    al_testkit::Built::new(al_testkit::compile_apps(vec![al_testkit::AppSource {
+        id: "app".into(),
+        name: "app".into(),
+        dependencies: vec![],
+        files: vec![
+            ("Beta.al".into(), ext(69892, "B")),
+            ("Table.al".into(), table + KEYS),
+            ("alpha.al".into(), ext(69891, "A")),
+            ("gamma.al".into(), ext(69893, "C")),
+        ],
+    }]))
+}
+
+/// Runs each `(procedure, answer, marked)` of `cases` on `b`: the answer, and whether `recordref-key-index-order` was hit.
+fn check_keys(b: &mut al_testkit::Built, cases: &[(&str, &str, bool)]) {
+    for &(procedure, want, assumed) in cases {
+        assumptions::clear_hits();
+        assert_eq!(text(b.run_in("C", procedure)), want, "{procedure}");
+        let hits = assumptions::take_hits();
+        assert_eq!(
+            hits.iter().any(|a| a.info().id == "recordref-key-index-order"),
+            assumed,
+            "{procedure}"
+        );
+    }
+}
+
+/// The keys of several extensions of one app go by file, upper and lower case alike, in `KeyIndex`, after those of the table and before
+/// `$systemId` (Keys_Files of corpus PR 2338). Only an index where the order of the program gives another key is marked. `CurrentKeyIndex`
+/// keeps main's order of the program, without a mark, to select a key and to tell the current one: no cell reads it with several
+/// extensions yet. So here `KeyIndex(2)` and `CurrentKeyIndex(2)` name different keys, alpha's and Beta's, until those cells (to come in
+/// corpus PR 2338) are measured.
+#[test]
+fn the_keys_of_several_extensions_go_by_file() {
+    check_keys(
+        &mut keys_of_files(""),
+        &[
+            ("At1", "1", false),
+            ("At2", "69891", true),
+            ("At3", "69892", true),
+            ("At4", "69893", false),
+            ("At5", "2000000000", false),
+            ("Select2", "F69892", false),
+            ("Select4", "F69893", false),
+            ("TellAlpha", "3", false),
+            ("TellBeta", "2", false),
+        ],
+    );
+}
+
+/// A table with TableType = Temporary keeps the key order of the program, as its fields keep theirs: no cell reads it yet (al-runner pull
+/// request 10899, review round 2, HIGH 2). Nothing is marked.
+#[test]
+fn a_table_type_temporary_keeps_the_key_order_of_the_program() {
+    check_keys(
+        &mut keys_of_files("TableType = Temporary;"),
+        &[
+            ("At1", "1", false),
+            ("At2", "69892", false),
+            ("At3", "69891", false),
+            ("At4", "69893", false),
+            ("At5", "2000000000", false),
+            ("Select2", "F69892", false),
+        ],
+    );
+}
+
 /// One app of a test: its id, its dependencies and its files (path, source).
 type TestApp<'a> = (&'a str, Vec<&'a str>, Vec<(&'a str, String)>);
 
