@@ -1578,13 +1578,18 @@ impl Session {
         }
     }
 
-    /// `RecordRef.KeyIndex(Index)`: the key with number `Index` by [`key_numbers`].
+    /// `RecordRef.KeyIndex(Index)`: the key with number `Index` by [`key_numbers`]. A temporary record keeps the order of the program,
+    /// as on main and without a mark: no key cell opens one yet (the field cell Order_KeyLastTemporary of corpus PR 2321 measures fields,
+    /// not keys). The facts of the table (TableType = Temporary, the shape of its extensions) are checked in [`extension_places`]; this
+    /// fact is the record's, so it is checked here, where the key numbers are read.
     fn key_index(&self, rec: Rec, t: &TableDef, args: &[Value]) -> Result<Value, Signal> {
         let i = int_arg(args, 0)?;
+        let temporary = rec.borrow().temporary;
         match usize::try_from(i - 1)
             .ok()
             .filter(|k| *k < key_count(&self.base_table(t)))
         {
+            Some(k) if temporary => Ok(handle("KeyRef", LibraryValue::KeyRef(rec, k))),
             Some(k) => Ok(handle(
                 "KeyRef",
                 LibraryValue::KeyRef(rec, key_numbers(self, t).position(k)),
