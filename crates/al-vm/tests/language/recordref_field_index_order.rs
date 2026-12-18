@@ -375,7 +375,8 @@ fn the_folders_are_parts_of_one_string_on_every_host() {
 }
 
 /// The codeunit of [`keys_of_files`]: `At(n)` is the first field of `KeyIndex(n)`, `Select(n)` the `CurrentKey` after `CurrentKeyIndex(n)`,
-/// `Tell` the `CurrentKeyIndex` after `SetCurrentKey` and `GetTable`.
+/// `Tell` the `CurrentKeyIndex` after `SetCurrentKey` and `GetTable`; `AtTemporary(n)` and `AtTemporaryRecord(n)` are `At(n)` on a temporary
+/// record, opened as one and from a temporary Record.
 const KEYS: &str = r#"
 codeunit 69890 C
 {
@@ -383,6 +384,22 @@ codeunit 69890 C
     var RR: RecordRef; KR: KeyRef;
     begin
         RR.Open(Database::"FIO Keys");
+        KR := RR.KeyIndex(Index);
+        exit(Format(KR.FieldIndex(1).Number(), 0, 9));
+    end;
+
+    procedure AtTemporary(Index: Integer): Text
+    var RR: RecordRef; KR: KeyRef;
+    begin
+        RR.Open(Database::"FIO Keys", true);
+        KR := RR.KeyIndex(Index);
+        exit(Format(KR.FieldIndex(1).Number(), 0, 9));
+    end;
+
+    procedure AtTemporaryRecord(Index: Integer): Text
+    var RR: RecordRef; KR: KeyRef; R: Record "FIO Keys" temporary;
+    begin
+        RR.GetTable(R);
         KR := RR.KeyIndex(Index);
         exit(Format(KR.FieldIndex(1).Number(), 0, 9));
     end;
@@ -408,6 +425,9 @@ codeunit 69890 C
     procedure At3(): Text begin exit(At(3)); end;
     procedure At4(): Text begin exit(At(4)); end;
     procedure At5(): Text begin exit(At(5)); end;
+    procedure AtTemporary2(): Text begin exit(AtTemporary(2)); end;
+    procedure AtTemporary3(): Text begin exit(AtTemporary(3)); end;
+    procedure AtTemporaryRecord2(): Text begin exit(AtTemporaryRecord(2)); end;
     procedure Select2(): Text begin exit(Select(2)); end;
     procedure Select4(): Text begin exit(Select(4)); end;
     procedure TellAlpha(): Text begin exit(Tell(1)); end;
@@ -472,6 +492,20 @@ fn the_keys_of_several_extensions_go_by_file() {
             ("Select4", "F69893", false),
             ("TellAlpha", "3", false),
             ("TellBeta", "2", false),
+        ],
+    );
+}
+
+/// A temporary record of a normal table keeps the key order of the program, unmarked: no key cell opens one yet (the field cell
+/// Order_KeyLastTemporary of corpus PR 2321 measures fields, not keys).
+#[test]
+fn a_temporary_record_keeps_the_key_order_of_the_program() {
+    check_keys(
+        &mut keys_of_files(""),
+        &[
+            ("AtTemporary2", "69892", false),
+            ("AtTemporary3", "69891", false),
+            ("AtTemporaryRecord2", "69892", false),
         ],
     );
 }
