@@ -43,4 +43,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends linux-perf gdb 
     && rm -rf /var/lib/apt/lists/* && perf --version && gdb --version | head -n 1
 RUN CARGO_HOME=/opt/cargo cargo install samply --version 0.13.1 --locked \
     && rm -rf /opt/cargo/registry /opt/cargo/git && chown -R dev:dev /opt/cargo && samply --version
+# No systemd-run: the container has no systemd user session (no /run/user, no DBUS), so
+# `systemd-run --user` always fails. tools/neighbor-diff.sh then takes its own branch without systemd-run;
+# the container's docker memory limit (project.yaml) is the cap instead. Live since 2026-11-22.
+RUN if [ -e /usr/bin/systemd-run ]; then mv /usr/bin/systemd-run /usr/bin/systemd-run.no-user-session; fi
+# AL compiler 18.1 as `al18`, next to `AL` 16.2 (the base's dotnet global tool, unchanged): corpus probe writers
+# compile-check probes against every BC version's symbols with it. The compiler is in the cross-platform
+# microsoft.dynamics.businesscentral.development.tools package (a net8.0 tool on the .NET 8 SDK above); the
+# `...development.tools.linux` 18.x package holds only analyzers, so it cannot be installed as a tool. Pinned.
+RUN dotnet tool install --tool-path /opt/al18 microsoft.dynamics.businesscentral.development.tools \
+      --version 18.1.43.24897 \
+    && ln -sf /opt/al18/al /usr/local/bin/al18 && chown -R dev:dev /opt/al18 && al18 --version
 # ends as root: the base entrypoint drops to dev
