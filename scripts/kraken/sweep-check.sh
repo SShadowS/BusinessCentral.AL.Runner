@@ -20,6 +20,13 @@ for repo in aldevtools/BusinessCentral.AL.Runner aldevtools/BusinessCentral.AL.L
   gh api graphql -f q="repo:$repo author:$AUTHOR is:open is:$kind" -f query="$q" 2>/dev/null | python3 -c '
 import sys,json
 d=json.load(sys.stdin); me=sys.argv[1]
+# GitHub answers UNKNOWN while it recomputes mergeability after master moves: keep the saved value then.
+saved={}
+try:
+    for l in open(sys.argv[3]):
+        f=l.split()
+        if len(f)>4 and f[0]=="PR": saved[f[1]]=f[4]
+except OSError: pass
 if d["data"]["search"]["issueCount"]>100: print("WARN more than 100 open items, list truncated: "+sys.argv[2])
 for n in d["data"]["search"]["nodes"]:
     if not n: continue
@@ -32,9 +39,11 @@ for n in d["data"]["search"]["nodes"]:
     extra=""
     if kind=="PR":
         roll=((n["commits"]["nodes"] or [{}])[0].get("commit") or {}).get("statusCheckRollup") or {}
-        extra=" %s ci=%s head=%s"%(n["mergeable"],(roll.get("state") or "none"),n["headRefOid"][:8])
+        m=n["mergeable"]
+        if m=="UNKNOWN": m=saved.get("%s#%d"%(n["repository"]["name"].split(".")[-1],n["number"]),m)
+        extra=" %s ci=%s head=%s"%(m,(roll.get("state") or "none"),n["headRefOid"][:8])
     print("%s %s#%d %s last-maint=%s%s"%(kind,n["repository"]["name"].split(".")[-1],n["number"],owed,last[:16],extra))
-' "$AUTHOR" "$repo $kind" 2>/dev/null >> "$NEW" || echo "ERROR gh search $repo $kind" >> "$NEW"
+' "$AUTHOR" "$repo $kind" "$LAST" 2>/dev/null >> "$NEW" || echo "ERROR gh search $repo $kind" >> "$NEW"
  done
 done
 echo "main $(git ls-remote https://github.com/aldevtools/BusinessCentral.AL.Runner.git refs/heads/main 2>/dev/null | cut -c1-12)" >> "$NEW"

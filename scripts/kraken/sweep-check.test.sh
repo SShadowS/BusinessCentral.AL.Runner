@@ -29,6 +29,11 @@ out=$("$HERE/sweep-check.sh")
 echo "$out" | grep -q '^was: PR Runner#101' || fail "vanished PR not shown: $out"
 touch "$T/handoff/LETHAL-1.md"
 "$HERE/sweep-check.sh" | grep -q '^now: relay LETHAL-1.md' || fail "relay not shown"
+# UNKNOWN mergeability (GitHub recomputing after master moved) keeps the saved value: no change line.
+pr 102 2026-12-20T09:00:00Z > "$T/pr.json"; "$HERE/sweep-check.sh" >/dev/null
+sed 's/"MERGEABLE"/"UNKNOWN"/' "$T/pr.json" > "$T/pr2.json"; mv "$T/pr2.json" "$T/pr.json"
+[ -z "$("$HERE/sweep-check.sh")" ] || fail "UNKNOWN mergeability reported as a change"
+
 # A failed search keeps the saved state: no was: lines, only the error.
 printf '#!/bin/bash\nexit 1\n' > "$T/bin/gh"
 out=$("$HERE/sweep-check.sh")
