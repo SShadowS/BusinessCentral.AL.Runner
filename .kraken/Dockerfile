@@ -54,7 +54,9 @@ RUN if [ -e /usr/bin/systemd-run ]; then mv /usr/bin/systemd-run /usr/bin/system
 # compile-check probes against every BC version's symbols with it. The compiler is in the cross-platform
 # microsoft.dynamics.businesscentral.development.tools package (a net8.0 tool on the .NET 8 SDK above); the
 # `...development.tools.linux` 18.x package holds only analyzers, so it cannot be installed as a tool. Pinned.
+# The install runs as root with HOME=/home/dev, so it leaves ~/.nuget owned by root: the last step gives it back to dev.
 RUN dotnet tool install --tool-path /opt/al18 microsoft.dynamics.businesscentral.development.tools \
       --version 18.1.43.24897 \
-    && ln -sf /opt/al18/al /usr/local/bin/al18 && chown -R dev:dev /opt/al18 && al18 --version
+    && ln -sf /opt/al18/al /usr/local/bin/al18 && chown -R dev:dev /opt/al18 && al18 --version \
+    && chown -R dev:dev /home/dev/.nuget
 # ends as root: the base entrypoint drops to dev
