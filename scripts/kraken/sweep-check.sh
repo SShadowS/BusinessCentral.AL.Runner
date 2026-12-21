@@ -1,0 +1,46 @@
+#!/bin/bash
+# sweep-check.sh: the orchestrator's /loop sweep as a script (TOOL-06). Prints only what changed since the last run.
+# State: $SWEEP_STATE_DIR (default ~/.cache/al-runtime/sweep-state). Read-only on GitHub: two GraphQL searches per run.
+#   --state   print the full current state instead of the difference
+set -euo pipefail
+DIR=${SWEEP_STATE_DIR:-$HOME/.cache/al-runtime/sweep-state}; mkdir -p "$DIR"
+NEW=$DIR/new.txt; LAST=$DIR/last.txt; : > "$NEW"
+AUTHOR=${SWEEP_AUTHOR:-SShadowS}
+q='query($q:String!){search(query:$q,type:ISSUE,first:100){nodes{
+  ... on PullRequest{__typename number repository{name} state mergeable headRefOid
+    commits(last:1){nodes{commit{statusCheckRollup{state}}}}
+    comments(last:20){nodes{author{login} createdAt}}}
+  ... on Issue{__typename number repository{name} state
+    comments(last:20){nodes{author{login} createdAt}}}}}}'
+q=${q/search(query:\$q,type:ISSUE,first:100)\{/search(query:\$q,type:ISSUE,first:100)\{issueCount }
+for repo in aldevtools/BusinessCentral.AL.Runner aldevtools/BusinessCentral.AL.Language.Tests; do
+ for kind in pr issue; do
+  gh api graphql -f q="repo:$repo author:$AUTHOR is:open is:$kind" -f query="$q" 2>/dev/null | python3 -c '
+import sys,json
+d=json.load(sys.stdin); me=sys.argv[1]
+if d["data"]["search"]["issueCount"]>100: print("WARN more than 100 open items, list truncated: "+sys.argv[2])
+for n in d["data"]["search"]["nodes"]:
+    if not n: continue
+    cs=n["comments"]["nodes"]
+    mine=max([c["createdAt"] for c in cs if (c["author"] or {}).get("login")==me] or [""])
+    theirs=[c["createdAt"] for c in cs if (c["author"] or {}).get("login") not in (me,None)]
+    last=max(theirs or [""])
+    owed="OWED" if last>mine else "-"
+    kind="PR" if n["__typename"]=="PullRequest" else "IS"
+    extra=""
+    if kind=="PR":
+        roll=((n["commits"]["nodes"] or [{}])[0].get("commit") or {}).get("statusCheckRollup") or {}
+        extra=" %s ci=%s head=%s"%(n["mergeable"],(roll.get("state") or "none"),n["headRefOid"][:8])
+    print("%s %s#%d %s last-maint=%s%s"%(kind,n["repository"]["name"].split(".")[-1],n["number"],owed,last[:16],extra))
+' "$AUTHOR" "$repo $kind" >> "$NEW" || echo "ERROR gh search $repo $kind" >> "$NEW"
+ done
+done
+echo "main $(git ls-remote https://github.com/aldevtools/BusinessCentral.AL.Runner.git refs/heads/main 2>/dev/null | cut -c1-12)" >> "$NEW"
+echo "coord-open $(kraken coord questions 2>/dev/null | python3 -c 'import sys,json; print(" ".join(sorted(q.get("id","?") for q in json.load(sys.stdin))))' 2>/dev/null)" >> "$NEW"
+# lethal relays land as LETHAL-* files at the top of the handoff folder; the newest one is enough to notice a new relay.
+HANDOFF=${SWEEP_HANDOFF:-/coord/handoff}
+echo "relay $(find "$HANDOFF" -maxdepth 1 -name 'LETHAL-*' -printf '%T@ %f\n' 2>/dev/null | sort -n | tail -1 | cut -d' ' -f2-)" >> "$NEW"
+sort -o "$NEW" "$NEW"
+if [ "${1:-}" = --state ]; then cat "$NEW"; exit 0; fi
+if [ -f "$LAST" ]; then diff "$LAST" "$NEW" | grep -E '^[<>]' | sed 's/^</was:/; s/^>/now:/' || true; else echo "first run: $(wc -l < "$NEW") lines saved"; fi
+mv "$NEW" "$LAST"

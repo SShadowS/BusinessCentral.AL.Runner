@@ -18,7 +18,7 @@ agents:
   - name: lane-perf
     runtime: interactive
     branch: lane-perf
-    model: opus
+    model: sonnet # TOOL-06 (owner, 2026-12-21): watches CI runs, reports run ids, does merges the orchestrator specifies; reviews and design stay with the orchestrator on Opus
     session_name: alrunner-lane-perf
     start:
       - /kraken:kraken-join
