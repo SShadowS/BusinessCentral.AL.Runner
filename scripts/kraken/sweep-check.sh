@@ -4,7 +4,9 @@
 #   --state   print the full current state instead of the difference
 set -euo pipefail
 DIR=${SWEEP_STATE_DIR:-$HOME/.cache/al-runtime/sweep-state}; mkdir -p "$DIR"
-NEW=$DIR/new.txt; LAST=$DIR/last.txt; : > "$NEW"
+LAST=$DIR/last.txt
+# A private file per run: the watcher and a manual --state run may overlap (2026-12-21 08:47Z mangled a shared new.txt).
+NEW=$(mktemp "$DIR/new.XXXXXX"); trap 'rm -f "$NEW"' EXIT
 AUTHOR=${SWEEP_AUTHOR:-SShadowS}
 q='query($q:String!){search(query:$q,type:ISSUE,first:100){nodes{
   ... on PullRequest{__typename number repository{name} state mergeable headRefOid
@@ -32,7 +34,7 @@ for n in d["data"]["search"]["nodes"]:
         roll=((n["commits"]["nodes"] or [{}])[0].get("commit") or {}).get("statusCheckRollup") or {}
         extra=" %s ci=%s head=%s"%(n["mergeable"],(roll.get("state") or "none"),n["headRefOid"][:8])
     print("%s %s#%d %s last-maint=%s%s"%(kind,n["repository"]["name"].split(".")[-1],n["number"],owed,last[:16],extra))
-' "$AUTHOR" "$repo $kind" >> "$NEW" || echo "ERROR gh search $repo $kind" >> "$NEW"
+' "$AUTHOR" "$repo $kind" 2>/dev/null >> "$NEW" || echo "ERROR gh search $repo $kind" >> "$NEW"
  done
 done
 echo "main $(git ls-remote https://github.com/aldevtools/BusinessCentral.AL.Runner.git refs/heads/main 2>/dev/null | cut -c1-12)" >> "$NEW"
@@ -42,5 +44,7 @@ HANDOFF=${SWEEP_HANDOFF:-/coord/handoff}
 echo "relay $(find "$HANDOFF" -maxdepth 1 -name 'LETHAL-*' -printf '%T@ %f\n' 2>/dev/null | sort -n | tail -1 | cut -d' ' -f2-)" >> "$NEW"
 sort -o "$NEW" "$NEW"
 if [ "${1:-}" = --state ]; then cat "$NEW"; exit 0; fi
+# A failed search would show every item of that list as gone: keep the saved state and report the error only.
+if grep -q '^ERROR' "$NEW"; then grep '^ERROR' "$NEW"; exit 0; fi
 if [ -f "$LAST" ]; then diff "$LAST" "$NEW" | grep -E '^[<>]' | sed 's/^</was:/; s/^>/now:/' || true; else echo "first run: $(wc -l < "$NEW") lines saved"; fi
-mv "$NEW" "$LAST"
+mv "$NEW" "$LAST"; trap - EXIT

@@ -29,4 +29,11 @@ out=$("$HERE/sweep-check.sh")
 echo "$out" | grep -q '^was: PR Runner#101' || fail "vanished PR not shown: $out"
 touch "$T/handoff/LETHAL-1.md"
 "$HERE/sweep-check.sh" | grep -q '^now: relay LETHAL-1.md' || fail "relay not shown"
+# A failed search keeps the saved state: no was: lines, only the error.
+printf '#!/bin/bash\nexit 1\n' > "$T/bin/gh"
+out=$("$HERE/sweep-check.sh")
+echo "$out" | grep -q '^ERROR gh search' || fail "error not reported: $out"
+echo "$out" | grep -q '^was:' && fail "failed search reported items as gone"
+# Two overlapping runs do not share a temp file.
+ls "$SWEEP_STATE_DIR" | grep -q '^new' && fail "temp file left behind"
 echo PASS
