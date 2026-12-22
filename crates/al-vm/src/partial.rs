@@ -118,6 +118,15 @@ pub(crate) fn holds_field(r: &al_builtins::value::RecordState, p: usize) -> bool
     }
 }
 
+/// The value `v` of a Validate goes into field `p`. A field that is still not loaded then (the Validate runs a trigger) holds it as an
+/// assigned one does (corpus PR 2503, G2 and G3).
+pub(crate) fn hold_validated(r: &mut al_builtins::value::RecordState, p: usize, v: Value) {
+    crate::platform::relation_field_no_readers::al_write(&mut r.fields, p, v);
+    if r.load.partial {
+        r.load.written(p);
+    }
+}
+
 /// Whether field `p` was loaded from the row the record holds; an assigned field was not.
 pub(crate) fn loaded(r: &al_builtins::value::RecordState, p: usize) -> bool {
     !r.load.partial || r.load.buffer.as_ref().is_some_and(|b| !b.cleared && b.have.contains(p))
@@ -332,7 +341,7 @@ impl Session {
     /// that is neither loaded nor assigned takes the row's current value (`RN_StaleModify_JitReadAfterOtherChange` reads 99,
     /// `RN_StaleModify_UnloadedFieldChangedElsewhere` keeps the other variable's 99); a loaded field keeps the buffer's value, also
     /// when it is stale (`RN_StaleModify_UnloadedFieldSetHere_LoadedChangedElsewhere`), and so does an assigned one. Afterwards
-    /// every field is loaded (`name_after_qty_loaded_*` Yes), and the field `read` joins the load set of the next fetch
+    /// every field is loaded (`name_after_qty_loaded_*` Yes), and the fields asked for join the load set of the next fetch
     /// (`key_after_next_loaded_Name` Yes, `_Qty` No). A row that is gone, a key changed since the fetch, and a field whose
     /// state is unsure and whose value differs from the row's are not pinned.
     pub(crate) fn load_missing_fields(&mut self, rec: &Rec, read: Option<usize>) -> Result<(), Signal> {
@@ -356,7 +365,7 @@ impl Session {
     }
 
     /// `load_missing_fields`, for a `Record.LoadFields` of the fields at `only` when they are given: a load for any of them loads every
-    /// missing field (corpus PR 2503, A3). False when `LoadFields` found no row to load from.
+    /// missing field (corpus PR 2503, A3 and G1). False when `LoadFields` found no row to load from.
     fn load_missing_fields_of(
         &mut self,
         rec: &Rec,
@@ -477,9 +486,8 @@ impl Session {
             b.unsure = FieldSet::Of(Vec::new());
             b.missing_loaded = true;
         }
-        if let Some(p) = read {
-            r.load.list.add([p]);
-        }
+        // What a read, a Validate or `LoadFields` asked for joins the next fetch (corpus PR 2503, G9 and G10).
+        r.load.list.add(names);
         Ok(true)
     }
 

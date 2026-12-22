@@ -11,7 +11,7 @@ table 50920 "AL Row"
     fields
     {
         field(1; Id; Integer) { }
-        field(2; Name; Text[30]) { }
+        field(2; Name; Text[30]) { @TRIGGER }
         field(3; Amount; Integer) { }
         field(4; Data; Blob) { }
     }
@@ -72,6 +72,26 @@ codeunit 50100 C
             Rows := AllRows();
         end;
         exit(Reads + Result + ' ' + Rows);
+    end;
+
+    // G9 and G10: what Next loads after a call on the row before it.
+    procedure AfterNext(): Text
+    var
+        Row: Record "AL Row";
+    begin
+        InsertRow('', 'own', 10);
+        Row.Get(1);
+        Row.Id := 2;
+        Row.Insert();
+        Clear(Row);
+        Row.SetLoadFields(Id);
+        Row.FindSet();
+        if '@CALL' = 'Load' then
+            Row.LoadFields(Name)
+        else
+            Row.Validate(Name, 'y');
+        Row.Next();
+        exit(Format(Row.Id) + Format(Row.AreFieldsLoaded(Name)) + Format(Row.AreFieldsLoaded(Amount)));
     end;
 
     local procedure Quoted(Value: Text): Text
@@ -167,12 +187,16 @@ codeunit 50100 C
 
 /// `load state prep call reads`.
 fn cell(shape: &str) -> String {
+    run("Cell", "", shape)
+}
+
+fn run(procedure: &str, trigger: &str, shape: &str) -> String {
     let parts: Vec<&str> = shape.split(' ').collect();
-    let mut src = SRC.to_string();
+    let mut src = SRC.replace("@TRIGGER", trigger);
     for (at, name) in ["@LOAD", "@STATE", "@PREP", "@CALL", "@READS"].iter().enumerate() {
         src = src.replace(name, parts[at]);
     }
-    match al_testkit::run_in(&src, "C", "Cell") {
+    match al_testkit::run_in(&src, "C", procedure) {
         Err(Signal::Error(e)) => format!("raised {}", e.message),
         Err(other) => format!("{other:?}"),
         ok => al_testkit::text(ok),
@@ -253,4 +277,24 @@ fn issue_11100_a_write_through_a_record_whose_row_changed_raises_record_changed(
     }
     let cells: Vec<(&str, &str)> = cells.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
     check(&cells);
+}
+
+/// G2 and G3: a Validate that runs an OnValidate trigger loads nothing, and the field holds its new value.
+#[test]
+fn issue_11100_a_validate_with_a_trigger_holds_the_value_and_loads_nothing() {
+    let trigger = "trigger OnValidate() var Counter: Integer; begin Counter += 1; end;";
+    for (shape, want) in [
+        ("Id Unchanged Validate None l", format!("NoNo ok {ROWS}")),
+        ("Id Gone Validate None n", "y ok - other/200 --".into()),
+    ] {
+        assert_eq!(run("Cell", trigger, shape), want, "{shape}");
+    }
+}
+
+/// G9 and G10: the field a Validate or LoadFields loaded joins the load set of the next fetch.
+#[test]
+fn issue_11100_a_field_loaded_late_joins_the_next_fetch() {
+    for call in ["Load", "Validate"] {
+        assert_eq!(run("AfterNext", "", &format!("- - - {call} -")), "2YesNo", "{call}");
+    }
 }
