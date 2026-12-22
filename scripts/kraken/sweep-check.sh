@@ -59,7 +59,29 @@ HANDOFF=${SWEEP_HANDOFF:-/coord/handoff}
 echo "relay $(find "$HANDOFF" -maxdepth 1 -name 'LETHAL-*' -printf '%T@ %f\n' 2>/dev/null | sort -n | tail -1 | cut -d' ' -f2-)" >> "$NEW"
 sort -o "$NEW" "$NEW"
 if [ "${1:-}" = --state ]; then cat "$NEW"; exit 0; fi
+# Prints the changed lines as was:/now:, without the echoes of our own work: a reply of ours (nothing owed any more) and
+# a run that starts or is queued (new head or restart). They are saved all the same, so the run's result is a change.
+changes() { python3 -c '
+import sys
+def load(p):
+    d={}
+    for l in open(p):
+        f=l.split(); d[" ".join(f[:2]) if f[0] in ("PR","IS") else f[0]]=l.rstrip("\n")
+    return d
+def echo(a,b):
+    a,b=a.split(),b.split()
+    if b[0] not in ("PR","IS") or b[2]=="OWED": return False
+    if b[0]=="IS": return True
+    if b[4]=="CONFLICTING" and a[4]!=b[4]: return False
+    return a[5]==b[5] and a[6]==b[6] or b[5] in ("ci=PENDING","ci=none")
+old,new=load(sys.argv[1]),load(sys.argv[2])
+for k in sorted(old.keys()|new.keys()):
+    a,b=old.get(k),new.get(k)
+    if a==b or (a and b and echo(a,b)): continue
+    if a: print("was: "+a)
+    if b: print("now: "+b)
+' "$LAST" "$NEW"; }
 # A failed search would show every item of that list as gone: keep the saved state and report the error only.
 if grep -q '^ERROR' "$NEW"; then grep '^ERROR' "$NEW"; exit 0; fi
-if [ -f "$LAST" ]; then diff "$LAST" "$NEW" | grep -E '^[<>]' | sed 's/^</was:/; s/^>/now:/' || true; else echo "first run: $(wc -l < "$NEW") lines saved"; fi
+if [ -f "$LAST" ]; then changes; else echo "first run: $(wc -l < "$NEW") lines saved"; fi
 mv "$NEW" "$LAST"; trap - EXIT

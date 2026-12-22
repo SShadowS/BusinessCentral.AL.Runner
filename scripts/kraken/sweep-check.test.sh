@@ -42,6 +42,16 @@ sed 's/"IN_PROGRESS"/"COMPLETED"/' "$T/pr.json" > "$T/pr2.json"; mv "$T/pr2.json
 out=$("$HERE/sweep-check.sh")
 echo "$out" | grep -q '^now: .*ci=FAILURE ' || fail "end of a red run not shown: $out"
 
+# Echoes of our own work (a reply that clears OWED, a push that starts a run) are saved but not printed; results still are.
+pr 103 2026-12-20T11:00:00Z > "$T/pr.json"; "$HERE/sweep-check.sh" >/dev/null
+sed 's/2026-12-20T10:00/2026-12-20T12:00/; s/abcdef0123/bbbbbbb123/; s/"SUCCESS"/"PENDING"/' "$T/pr.json" > "$T/pr2.json"; mv "$T/pr2.json" "$T/pr.json"
+out=$("$HERE/sweep-check.sh"); [ -z "$out" ] || fail "echo of our own reply and push printed: $out"
+grep -q 'Runner#103 - .*ci=PENDING head=bbbbbbb1' "$T/state/last.txt" || fail "echo not saved"
+sed 's/"PENDING"/"SUCCESS"/' "$T/pr.json" > "$T/pr2.json"; mv "$T/pr2.json" "$T/pr.json"
+out=$("$HERE/sweep-check.sh"); echo "$out" | grep -q '^now: .*#103 .*ci=SUCCESS' || fail "result after an echo not shown: $out"
+sed 's/2026-12-20T11:00/2026-12-20T13:00/; s/"SUCCESS"/"PENDING"/' "$T/pr.json" > "$T/pr2.json"; mv "$T/pr2.json" "$T/pr.json"
+out=$("$HERE/sweep-check.sh"); echo "$out" | grep -q '^now: .*#103 OWED' || fail "maintainer comment hidden by a push: $out"
+
 # A failed search keeps the saved state: no was: lines, only the error.
 printf '#!/bin/bash\nexit 1\n' > "$T/bin/gh"
 out=$("$HERE/sweep-check.sh")
