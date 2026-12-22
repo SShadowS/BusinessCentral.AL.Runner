@@ -71,6 +71,7 @@ def load(p):
 def echo(a,b):
     a,b=a.split(),b.split()
     if b[0] not in ("PR","IS") or b[2]=="OWED": return False
+    if a[3]!=b[3]: return False  # a maintainer comment that our own next comment covers was never shown
     if b[0]=="IS": return True
     if b[4]=="CONFLICTING" and a[4]!=b[4]: return False
     return a[5]==b[5] and a[6]==b[6] or b[5] in ("ci=PENDING","ci=none")

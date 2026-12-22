@@ -52,6 +52,10 @@ out=$("$HERE/sweep-check.sh"); echo "$out" | grep -q '^now: .*#103 .*ci=SUCCESS'
 sed 's/2026-12-20T11:00/2026-12-20T13:00/; s/"SUCCESS"/"PENDING"/' "$T/pr.json" > "$T/pr2.json"; mv "$T/pr2.json" "$T/pr.json"
 out=$("$HERE/sweep-check.sh"); echo "$out" | grep -q '^now: .*#103 OWED' || fail "maintainer comment hidden by a push: $out"
 
+# A maintainer comment and a later one of ours between two sweeps: nothing is owed by the clock, but it was never shown.
+sed 's/2026-12-20T12:00/2026-12-20T15:00/; s/2026-12-20T13:00/2026-12-20T14:00/' "$T/pr.json" > "$T/pr2.json"; mv "$T/pr2.json" "$T/pr.json"
+out=$("$HERE/sweep-check.sh"); echo "$out" | grep -q '^now: .*#103 - last-maint=2026-12-20T14:00' || fail "maintainer comment hidden by our own next comment: $out"
+
 # A failed search keeps the saved state: no was: lines, only the error.
 printf '#!/bin/bash\nexit 1\n' > "$T/bin/gh"
 out=$("$HERE/sweep-check.sh")
