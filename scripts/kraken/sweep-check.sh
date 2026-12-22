@@ -10,7 +10,7 @@ NEW=$(mktemp "$DIR/new.XXXXXX"); trap 'rm -f "$NEW"' EXIT
 AUTHOR=${SWEEP_AUTHOR:-SShadowS}
 q='query($q:String!){search(query:$q,type:ISSUE,first:100){nodes{
   ... on PullRequest{__typename number repository{name} state mergeable headRefOid
-    commits(last:1){nodes{commit{statusCheckRollup{state}}}}
+    commits(last:1){nodes{commit{statusCheckRollup{state} checkSuites(first:30){nodes{status}}}}}
     comments(last:20){nodes{author{login} createdAt}}}
   ... on Issue{__typename number repository{name} state
     comments(last:20){nodes{author{login} createdAt}}}}}}'
@@ -38,10 +38,16 @@ for n in d["data"]["search"]["nodes"]:
     kind="PR" if n["__typename"]=="PullRequest" else "IS"
     extra=""
     if kind=="PR":
-        roll=((n["commits"]["nodes"] or [{}])[0].get("commit") or {}).get("statusCheckRollup") or {}
+        commit=(n["commits"]["nodes"] or [{}])[0].get("commit") or {}
+        roll=commit.get("statusCheckRollup") or {}
         m=n["mergeable"]
         if m=="UNKNOWN": m=saved.get("%s#%d"%(n["repository"]["name"].split(".")[-1],n["number"]),m)
-        extra=" %s ci=%s head=%s"%(m,(roll.get("state") or "none"),n["headRefOid"][:8])
+        # The rollup says FAILURE from the first red job on: mark a run that still has jobs to go, so its end shows.
+        # Do not ask the rollup for its contexts: its state then counts older, replaced runs of the commit too.
+        ci=roll.get("state") or "none"
+        suites=(commit.get("checkSuites") or {}).get("nodes") or []
+        if ci=="FAILURE" and any(c["status"]!="COMPLETED" for c in suites): ci+="+running"
+        extra=" %s ci=%s head=%s"%(m,ci,n["headRefOid"][:8])
     print("%s %s#%d %s last-maint=%s%s"%(kind,n["repository"]["name"].split(".")[-1],n["number"],owed,last[:16],extra))
 ' "$AUTHOR" "$repo $kind" "$LAST" 2>/dev/null >> "$NEW" || echo "ERROR gh search $repo $kind" >> "$NEW"
  done

@@ -34,6 +34,14 @@ pr 102 2026-12-20T09:00:00Z > "$T/pr.json"; "$HERE/sweep-check.sh" >/dev/null
 sed 's/"MERGEABLE"/"UNKNOWN"/' "$T/pr.json" > "$T/pr2.json"; mv "$T/pr2.json" "$T/pr.json"
 [ -z "$("$HERE/sweep-check.sh")" ] || fail "UNKNOWN mergeability reported as a change"
 
+# A red run whose jobs are still going shows as FAILURE+running, so its end is a change of its own.
+sed 's/{"state":"SUCCESS"}/{"state":"FAILURE"},"checkSuites":{"nodes":[{"status":"COMPLETED"},{"status":"IN_PROGRESS"}]}/; s/"UNKNOWN"/"MERGEABLE"/' "$T/pr.json" > "$T/pr2.json"; mv "$T/pr2.json" "$T/pr.json"
+out=$("$HERE/sweep-check.sh")
+echo "$out" | grep -q '^now: .*ci=FAILURE+running ' || fail "running red run not marked: $out"
+sed 's/"IN_PROGRESS"/"COMPLETED"/' "$T/pr.json" > "$T/pr2.json"; mv "$T/pr2.json" "$T/pr.json"
+out=$("$HERE/sweep-check.sh")
+echo "$out" | grep -q '^now: .*ci=FAILURE ' || fail "end of a red run not shown: $out"
+
 # A failed search keeps the saved state: no was: lines, only the error.
 printf '#!/bin/bash\nexit 1\n' > "$T/bin/gh"
 out=$("$HERE/sweep-check.sh")
