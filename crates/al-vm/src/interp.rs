@@ -1751,7 +1751,10 @@ impl Session {
                         .and_then(|s| s.fields.get(*pos))
                         .is_some_and(|f| f.stored);
                     let missing = stored
-                        && r.load.buffer.as_ref().is_some_and(|b| !b.have.contains(*pos))
+                        && r.load
+                            .buffer
+                            .as_ref()
+                            .is_some_and(|b| !b.have.contains(*pos) && !b.assigned.contains(pos))
                         && !matches!(r.fields[*pos], Value::Blob(_));
                     drop(r);
                     if missing && !rc.borrow().temporary {

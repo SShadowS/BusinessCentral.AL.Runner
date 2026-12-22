@@ -13,6 +13,7 @@ use al_data::{Store, TableDef};
 
 const FIRST_SYSTEM_FIELD: u32 = 2_000_000_000;
 const SYSTEM_ID: u32 = 2_000_000_000;
+const ROW_VERSION: u32 = 2_000_000_005;
 
 /// A partial record and the stored row under its key.
 struct LatePartial {
@@ -35,6 +36,17 @@ impl LatePartial {
 pub(crate) enum LateLoadError {
     Gone(Signal),
     Inconsistent { error: Signal, pinned: bool },
+}
+
+/// What a Rename or Delete of a record finds before it writes ([`Session::write_late_load`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LateWrite {
+    /// The row is gone.
+    NoRow,
+    /// The record holds every field of the row but a Blob: nothing is loaded late.
+    Held,
+    /// The missing fields come from the row now.
+    Loads,
 }
 
 impl Session {
@@ -139,31 +151,60 @@ impl Session {
         }))
     }
 
-    /// A Validate of a field that is not loaded, on a partial record: the error of its late load, naming that field
-    /// (P170JitLoadGone.al:618-632 PG_Validate_FieldWithoutTrigger, a row that is gone; corpus PR 2461, LateLoad_Validate_*, another
-    /// row). While the row is the fetched one nothing happens here.
+    /// A Validate of a field that is neither loaded nor assigned, on a partial record: BC loads every missing field first, as a read of
+    /// that field does (corpus PR 2503, B1 to B3), and raises the error of that load naming the field (P170JitLoadGone.al:618-632
+    /// PG_Validate_FieldWithoutTrigger, a row that is gone; corpus PR 2461, LateLoad_Validate_*, another row). An assigned field loads
+    /// nothing (corpus PR 2503, A6; corpus PR 2461, M1 and M2). A key changed since the fetch is not measured: nothing happens here.
     pub(crate) fn validate_late_load(&mut self, rec: &Rec, pos: usize) -> Result<(), Signal> {
-        let Some(p) = self.late_partial(rec)? else {
-            return Ok(());
+        let t = self.table(rec)?;
+        let late = {
+            let r = rec.borrow();
+            let f = &t.fields[pos];
+            f.stored
+                && f.id < FIRST_SYSTEM_FIELD
+                && !matches!(r.fields[pos], Value::Blob(_))
+                && !crate::partial::holds_field(&r, pos)
+                && r.load.buffer.as_ref().and_then(|b| b.row.as_deref())
+                    == Some(crate::partial::row_id(&t, &r.fields).as_str())
         };
-        let f = &p.table.fields[pos];
-        if !f.stored || f.id >= FIRST_SYSTEM_FIELD || p.have.contains(pos) || matches!(p.fields[pos], Value::Blob(_)) {
+        if !late {
             return Ok(());
         }
-        match self.late_load_error(&p.table, p.buffer(), p.row.as_deref(), &[pos])? {
-            None => Ok(()),
-            Some(LateLoadError::Gone(e)) => Err(e),
-            Some(LateLoadError::Inconsistent { error, .. }) => Err(assumed(error)),
+        let loaded = self.load_missing_fields(rec, Some(pos));
+        if !matches!(&loaded, Err(Signal::Error(e)) if e.code == "JustInTimeFieldLoad") {
+            assume(Assumption::LateLoadRecordCompany);
         }
+        loaded
+    }
+
+    /// The late load of a Delete ([`Session::write_late_load`]), then the missing fields of the row it deletes. A record that lacks no
+    /// field but a Blob loads nothing late: it keeps the row version it read, and the Delete itself finds the row changed (corpus PR
+    /// 2461, N11, N12 and N15; corpus PR 2503, C and E).
+    pub(crate) fn delete_late_load(&mut self, rec: &Rec) -> Result<(), Signal> {
+        let late = self.write_late_load(rec, RecordOp::Delete)?;
+        if late == LateWrite::NoRow {
+            return Ok(());
+        }
+        let t = self.table(rec)?;
+        let version = t.fields.iter().position(|f| f.id == ROW_VERSION);
+        let read = version.map(|i| rec.borrow().fields[i].clone());
+        self.load_missing_fields(rec, None)?;
+        if late == LateWrite::Held
+            && let (Some(i), Some(read)) = (version, read)
+            && !rec.borrow().fields[i].identical(&read)
+        {
+            assume(Assumption::LateLoadRecordCompany);
+            rec.borrow_mut().fields[i] = read;
+        }
+        Ok(())
     }
 
     /// A Rename or Delete of a partial record loads every unloaded field first, except a Blob, and raises the error of that load naming
     /// them all in field order: P170JitLoadGone.al:653-666 PG_Rename_AfterGone; corpus PR 2461, LateLoad_Rename_*, LateLoad_Delete_*,
-    /// B1 to B4, G4 and G5. With only a Blob unloaded nothing is loaded, and the call itself finds the row or not (D1 to D4). Answers
-    /// whether the record's row exists.
-    pub(crate) fn write_late_load(&mut self, rec: &Rec, method: RecordOp) -> Result<bool, Signal> {
+    /// B1 to B4, G4 and G5. With only a Blob unloaded nothing is loaded, and the call itself finds the row or not (D1 to D4).
+    pub(crate) fn write_late_load(&mut self, rec: &Rec, method: RecordOp) -> Result<LateWrite, Signal> {
         let Some(p) = self.late_partial(rec)? else {
-            return Ok(true);
+            return Ok(LateWrite::Loads);
         };
         let (blobs, names): (Vec<usize>, Vec<usize>) = (0..p.table.fields.len())
             .filter(|&f| p.table.fields[f].stored && p.table.fields[f].id < FIRST_SYSTEM_FIELD && !p.have.contains(f))
@@ -173,7 +214,11 @@ impl Session {
                 if p.row.is_none() && !blobs.is_empty() {
                     assume(Assumption::LateLoadRecordCompany);
                 }
-                Ok(p.row.is_some())
+                Ok(match p.row {
+                    None => LateWrite::NoRow,
+                    Some(_) if names.is_empty() => LateWrite::Held,
+                    Some(_) => LateWrite::Loads,
+                })
             }
             Some(LateLoadError::Gone(e)) if method == RecordOp::Rename && blobs.is_empty() => Err(e),
             Some(LateLoadError::Gone(error) | LateLoadError::Inconsistent { error, .. }) => Err(assumed(error)),

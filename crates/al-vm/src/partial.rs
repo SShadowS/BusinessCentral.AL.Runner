@@ -15,8 +15,8 @@
 //!   next fetch (corpus:"Test Rec Partial Load Narrow"/PartialLoadNarrow_AfterFetch_NoRefetch_ReportsBufferInHand, corpus:"Test Rec Partial Load Narrow"/PartialLoadNarrow_AfterNarrowFetch_WidenNoRefetch_StaysUnloaded, corpus:"Test Rec Partial Load Narrow"/PartialLoadNarrow_AfterFetch_WithRefetch_KeepsTheFieldLoaded).
 //!
 //! What the corpus does not pin is refused when asked about: a primary key field under a secondary
-//! current key, a field of a row other than the one the buffer held, a field assigned without
-//! being loaded, a record written but never fetched, a field that is not stored.
+//! current key, a field of a row other than the one the buffer held, a record written but never
+//! fetched, a field that is not stored. An assigned field is not loaded (corpus PR 2503, A1 and A2).
 //!
 //! Partial records (SetLoadFields, LoadFields). Entry points: `note_partial_fetch`, `load_fields_op`,
 //! `load_fields_row`.
@@ -116,6 +116,11 @@ pub(crate) fn holds_field(r: &al_builtins::value::RecordState, p: usize) -> bool
         }
         _ => true,
     }
+}
+
+/// Whether field `p` was loaded from the row the record holds; an assigned field was not.
+pub(crate) fn loaded(r: &al_builtins::value::RecordState, p: usize) -> bool {
+    !r.load.partial || r.load.buffer.as_ref().is_some_and(|b| !b.cleared && b.have.contains(p))
 }
 
 /// A Blob, Media or MediaSet field.
@@ -350,8 +355,8 @@ impl Session {
         ))
     }
 
-    /// `load_missing_fields`, for the fields at `only` alone when it is given: they join the loaded fields and the others stay
-    /// as they are (`Record.LoadFields` on a partial record). False when `LoadFields` found no row to load from.
+    /// `load_missing_fields`, for a `Record.LoadFields` of the fields at `only` when they are given: a load for any of them loads every
+    /// missing field (corpus PR 2503, A3). False when `LoadFields` found no row to load from.
     fn load_missing_fields_of(
         &mut self,
         rec: &Rec,
@@ -391,14 +396,21 @@ impl Session {
         };
         self.note_field_load(rec);
         // A read and `LoadFields` name what they load; a Modify has its own check of the row version (corpus PR 2461, LateLoad_Modify_*).
+        // An assigned field counts as not loaded: `LoadFields` names it (corpus PR 2503, A4 and A5).
         let names: Vec<usize> = match (read, only) {
             (Some(p), _) => vec![p],
             (None, Some(o)) => (0..t.fields.len())
-                .filter(|p| o.contains(p) && !in_hand(&have, &assigned, Some(&fetched), *p, &fields[*p]))
-                .filter(|&p| !matches!(fields[p], Value::Blob(_)))
+                .filter(|p| o.contains(p) && !have.contains(*p) && !matches!(fields[*p], Value::Blob(_)))
                 .collect(),
             (None, None) => Vec::new(),
         };
+        // `LoadFields` of nothing but fields in hand and Blobs reads no row (corpus PR 2461, N9 and N10; corpus PR 2503, B3).
+        if only.is_some() && names.is_empty() {
+            return Ok(true);
+        }
+        if names.iter().any(|p| assigned.contains(p)) {
+            assume(Assumption::LateLoadRecordCompany);
+        }
         let stored = self.late_load_row(rec, &t, &pk)?;
         let Some(stored) = stored else {
             if key_changed {
@@ -413,10 +425,7 @@ impl Session {
             // (corpus:"LT PG Jit Load Gone"/PG_LoadFieldsStatement_AfterGone, corpus:"LT PG Jit Load Gone"/PG_LoadFieldsStatement_TwoFields_AfterGone; the value: corpus PR 2461, K1 to K3 and K8);
             // as a statement it raises, in a TryFunction too (corpus PR 2461, F1 to F3).
             if only.is_some() {
-                if names.is_empty() {
-                    return Ok(true);
-                }
-                al_builtins::assumptions::assume(al_builtins::assumptions::Assumption::LateLoadRecordCompany);
+                assume(Assumption::LateLoadRecordCompany);
                 if self.ret_used {
                     return Ok(false);
                 }
@@ -431,16 +440,13 @@ impl Session {
             self.late_load_error(&t, (&fields, Some(&fetched)), Some(&stored), &names)?
         {
             if read.is_none() || !pinned {
-                al_builtins::assumptions::assume(al_builtins::assumptions::Assumption::LateLoadRecordCompany);
+                assume(Assumption::LateLoadRecordCompany);
             }
             return Err(error);
         }
         let mut merged = fields;
         for p in 0..t.fields.len() {
-            if !t.fields[p].stored
-                || only.is_some_and(|o| !o.contains(&p))
-                || in_hand(&have, &assigned, Some(&fetched), p, &merged[p])
-            {
+            if !t.fields[p].stored || in_hand(&have, &assigned, Some(&fetched), p, &merged[p]) {
                 continue;
             }
             // A Blob is the same when the buffer's unwritten copy holds the row's bytes.
@@ -467,19 +473,9 @@ impl Session {
         let mut r = rec.borrow_mut();
         r.fields = merged;
         if let Some(b) = &mut r.load.buffer {
-            match only {
-                Some(o) => {
-                    for &p in o {
-                        b.have.add(p);
-                        b.unsure.remove(p);
-                    }
-                }
-                None => {
-                    b.have = FieldSet::Of((0..t.fields.len()).collect());
-                    b.unsure = FieldSet::Of(Vec::new());
-                    b.missing_loaded = true;
-                }
-            }
+            b.have = FieldSet::Of((0..t.fields.len()).collect());
+            b.unsure = FieldSet::Of(Vec::new());
+            b.missing_loaded = true;
         }
         if let Some(p) = read {
             r.load.list.add([p]);
@@ -596,6 +592,10 @@ impl Session {
                         "AreFieldsLoaded of a field whose state the corpus does not pin (position {p})"
                     ));
                 }
+                // An assigned field is not loaded, and nothing else is because of it (corpus PR 2503, A1 and A2).
+                if !b.assigned.is_empty() {
+                    assume(Assumption::LateLoadRecordCompany);
+                }
                 Ok(Value::Boolean(false))
             }
             _ => unreachable!(),
@@ -616,7 +616,8 @@ impl Session {
     /// 29.0), and the function form answers true, after Get, FindFirst and Find('-'), over values assigned since and when the row
     /// was deleted meanwhile (corpus:"LT P170 LoadFields"). On a record that holds a partial
     /// buffer it reads the fields asked for from the row and answers true (corpus:"LT P170 LoadFields"/P170_LoadFields_Function_AfterGetUnderSetLoadFields);
-    /// when one of them was assigned or changed since the fetch, what BC keeps is not pinned: refused.
+    /// one that was assigned keeps its value (corpus PR 2503, A3 to A5); one that something else changed since the fetch is not
+    /// measured: refused.
     pub(crate) fn load_fields_row(&mut self, rec: &Rec, t: &TableDef, args: &[Value]) -> Result<Value, Signal> {
         let wanted = positions(args)?;
         let engine = self.engine.clone();
@@ -647,9 +648,10 @@ impl Session {
             let r = rec.borrow();
             match &r.load.buffer {
                 Some(b) if !b.cleared && !matches!(b.have, FieldSet::All) => {
+                    // Changed by something other than an assignment (TransferFields, a Validate that runs a trigger).
                     let changed = |p: usize| {
-                        b.assigned.contains(&p)
-                            || match b.fetched.0.as_deref().and_then(|f| f.get(p)) {
+                        !b.assigned.contains(&p)
+                            && match b.fetched.0.as_deref().and_then(|f| f.get(p)) {
                                 Some(f) => !matches!(f, Value::Blob(_)) && !f.identical(&r.fields[p]),
                                 None => true,
                             }

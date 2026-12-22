@@ -1734,26 +1734,25 @@ pub struct LoadState {
 }
 
 impl LoadState {
-    /// A field of the buffer was read: an omitted one is loaded on demand
+    /// A field of the buffer was read: an omitted one is loaded on demand, an assigned one is not
     /// (corpus:"Test Record Partial Load"/PartialLoad_ReadOmittedField_JitLoadsRealValue, corpus:"Test Record Partial Load"/PartialLoad_CurrentKeyFields_AreForceLoaded).
     pub fn touch(&mut self, pos: usize) {
-        if let Some(b) = &mut self.buffer {
-            if !b.have.contains(pos) {
-                b.have.add(pos);
-                b.unsure.remove(pos);
-            }
+        if let Some(b) = &mut self.buffer
+            && !b.have.contains(pos)
+            && !b.assigned.contains(&pos)
+        {
+            b.have.add(pos);
+            b.unsure.remove(pos);
         }
     }
 
-    /// A field of the buffer was assigned. Whether that counts as loading it is not pinned.
+    /// A field of the buffer was assigned: it holds that value and still counts as not loaded (corpus PR 2503, A1 and A2).
     pub fn written(&mut self, pos: usize) {
-        if let Some(b) = &mut self.buffer {
-            if !b.have.contains(pos) {
-                b.unsure.add(pos);
-                if !b.assigned.contains(&pos) {
-                    b.assigned.push(pos);
-                }
-            }
+        if let Some(b) = &mut self.buffer
+            && !b.have.contains(pos)
+            && !b.assigned.contains(&pos)
+        {
+            b.assigned.push(pos);
         }
     }
 }

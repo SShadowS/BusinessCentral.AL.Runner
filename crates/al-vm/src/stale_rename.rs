@@ -6,8 +6,9 @@
 //! and `:2894` (from the blank key, where this error comes and not the blank-key error of `rename_blank_key.rs`), the same
 //! on all three majors. The `:line` citations are lines of that file.
 //!
-//! The error is raised only in the measured shape (`Session::measured_stale_rename`). Every other Rename through a stale
-//! record that holds a committed row version is refused. Main's rename stays for a record that is not stale and for one
+//! The error is raised only in the measured shapes (`Session::measured_stale_rename`: the row changed in the open transaction;
+//! `Session::measured_committed_stale_rename`: it changed before the last Commit, or is another company's). Every other Rename through a
+//! stale record that holds a committed row version is refused. Main's rename stays for a record that is not stale and for one
 //! that read a row version written in the open transaction (pinned by corpus:"LT P68 Stale Modify"/Stale_Buffer_Delete_And_Rename).
 //!
 //! a Rename through a stale record, whose stored row another variable wrote after this one read a
@@ -23,6 +24,7 @@ use crate::globaltriggers::GlobalOp;
 use crate::records::Rec;
 use crate::rename::RenameRef;
 use crate::state::TxWriteKind;
+use al_builtins::assumptions::{Assumption, assume};
 use al_builtins::native::{Signal, unsupported};
 use al_builtins::value::{DirtyBase, RowOrigin, RtType, Value};
 use al_data::{AccessContext, CodeStorage, Store, TableDef};
@@ -85,6 +87,10 @@ impl Session {
             .get(cx, t, &Self::sql_key(rec, t, new))
             .map_err(store_err)?
             .is_some();
+        if refs.is_empty() && !new_stored && self.measured_committed_stale_rename(rec, t, mine, from_al, own_note) {
+            assume(Assumption::LateLoadRecordCompany);
+            return Err(self.record_changed(t, rec)?);
+        }
         let measured = self
             .measured_stale_rename(rec, t, &old_pk, mine, new_stored, from_al, own_note)
             .and_then(|()| self.measured_stale_table(t, refs));
@@ -96,6 +102,82 @@ impl Session {
                 t.name
             )),
         }
+    }
+
+    /// The other measured shape (corpus PR 2503, C, D and E; corpus PR 2461, N13 and N14): the row was deleted and inserted again, modified,
+    /// or is that of the company the record was changed to, all before the last Commit; the open transaction wrote and locked nothing. The
+    /// record holds the row it read, all of it or without its Blob. The table: one Integer key field, no relation to it.
+    fn measured_committed_stale_rename(
+        &self,
+        rec: &Rec,
+        t: &TableDef,
+        mine: i64,
+        from_al: bool,
+        own_note: usize,
+    ) -> bool {
+        let (r, tx) = (rec.borrow(), &self.tx);
+        let from_test_body = from_al
+            && !self.through_recordref
+            && tx.guarded_runs.is_empty()
+            && tx.try_depth == 0
+            && tx.used_tries.is_empty();
+        // ChangeCompany loses the dirty base.
+        let unwritten = match r.is_dirty_base {
+            DirtyBase::Synced => true,
+            DirtyBase::Unknown(_) => r.company.is_some() && !r.assigned,
+            _ => false,
+        };
+        let as_read = r.filters.is_empty()
+            && r.row_origin.is_some_and(|o| o.version == mine)
+            && unwritten
+            && (0..t.fields.len()).all(|p| {
+                !t.fields[p].stored
+                    || t.fields[p].id >= 2_000_000_000
+                    || matches!(r.fields[p], Value::Blob(_))
+                    || crate::partial::loaded(&r, p)
+            });
+        let nothing_open = own_note == 0
+            && tx.open.writes.len() == 1
+            && self.writes_all_noted()
+            && !tx.rolled_back
+            && !tx.open.locks.any()
+            && tx.open.locked_tables.is_empty()
+            && !self.locking_read_in_tx();
+        from_test_body && as_read && nothing_open && self.plain_table(t) && self.plain_key(t, &RtType::Integer)
+    }
+
+    /// Per company, no table extension, no OnRename trigger, no subscriber, the database rename trigger known to be off.
+    fn plain_table(&self, t: &TableDef) -> bool {
+        let object = t.object as usize;
+        let schema = self.engine.program.objects[object].table.as_ref();
+        t.per_company
+            && schema.is_some_and(|s| s.extensions.is_empty())
+            && self.table_trigger(t, "OnRename").is_none()
+            && !self.engine.events.any_subscriber_of(object)
+            && self.global_known_off(t, GlobalOp::Rename)
+    }
+
+    /// The primary key is the only key, one field of type `ty` without a property; no table property but DataClassification.
+    fn plain_key(&self, t: &TableDef, ty: &RtType) -> bool {
+        let object = t.object as usize;
+        let [k] = t.keys[0][..] else {
+            return false;
+        };
+        let schema = self.engine.program.objects[object].table.as_ref();
+        t.keys.len() == 1
+            && t.fields[k].ty == *ty
+            && t.fields[k].code_storage == CodeStorage::Text
+            && schema.is_some_and(|s| s.fields[k].properties.is_empty() && !s.fields[k].auto_increment)
+            && self.caption_refused(object).is_none()
+            && self.declares_none(object)
+    }
+
+    /// The object states no property but DataClassification (:185, :196).
+    fn declares_none(&self, object: usize) -> bool {
+        let properties = &self.engine.program.objects[object].properties;
+        properties
+            .iter()
+            .all(|(p, _)| p.eq_ignore_ascii_case("DataClassification"))
     }
 
     /// Whether the stale Rename is the measured shape (:887 Mode 5, :2894, :2920). Every fact is required as measured.
@@ -140,17 +222,7 @@ impl Session {
         }
         // The table: per company, no table extension, no OnRename trigger, no subscriber, the database rename trigger
         // known to be off (table 79114 "RBK Where Master", :183-192).
-        let object = t.object as usize;
-        let no_extension = self.engine.program.objects[object]
-            .table
-            .as_ref()
-            .is_some_and(|s| s.extensions.is_empty());
-        if !(t.per_company
-            && no_extension
-            && self.table_trigger(t, "OnRename").is_none()
-            && !self.engine.events.any_subscriber_of(object)
-            && self.global_known_off(t, GlobalOp::Rename))
-        {
+        if !self.plain_table(t) {
             return Err(
                 "a table that is not per company, or has a table extension, an OnRename trigger, a subscriber or \
                         the database rename trigger on",
@@ -196,26 +268,10 @@ impl Session {
     fn measured_stale_table(&self, t: &TableDef, refs: &[RenameRef]) -> Result<(), &'static str> {
         let engine = &self.engine;
         let object = t.object as usize;
-        // Both tables state DataClassification and nothing else (:185, :196).
-        let declares_none = |o: usize| {
-            engine.program.objects[o]
-                .properties
-                .iter()
-                .all(|(p, _)| p.eq_ignore_ascii_case("DataClassification"))
-        };
         let [k] = t.keys[0][..] else {
             return Err("a primary key of more than one field");
         };
-        let key_plain = t.keys.len() == 1
-            && t.fields[k].ty == RtType::Code(Some(20))
-            && t.fields[k].code_storage == CodeStorage::Text
-            && engine.program.objects[object]
-                .table
-                .as_ref()
-                .is_some_and(|s| s.fields[k].properties.is_empty() && !s.fields[k].auto_increment)
-            && self.caption_refused(object).is_none()
-            && declares_none(object);
-        if !key_plain {
+        if !self.plain_key(t, &RtType::Code(Some(20))) {
             return Err(
                 "a key other than one Code[20] field without a property, a secondary key, or a table property other than DataClassification",
             );
@@ -249,7 +305,7 @@ impl Session {
             && child.per_company
             && child.keys.len() == 1
             && child_schema.extensions.is_empty()
-            && declares_none(child_index)
+            && self.declares_none(child_index)
             && engine.program.objects[child_index].app == engine.program.objects[object].app
             && ["OnInsert", "OnModify", "OnDelete", "OnRename"]
                 .iter()

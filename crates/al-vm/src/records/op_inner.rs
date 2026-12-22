@@ -1006,8 +1006,8 @@ impl Session {
                 if self.is_tenant_media(&t) && !rec.borrow().temporary && !self.tenant_media_stored_key(&t, rec)? {
                     return self.delete_tenant_media(&t, rec, run);
                 }
-                if !rec.borrow().temporary && self.write_late_load(rec, method)? {
-                    self.load_missing_fields(rec, None)?;
+                if !rec.borrow().temporary {
+                    self.delete_late_load(rec)?;
                 }
                 self.delete_one(&cx, &t, rec, run)
             }
