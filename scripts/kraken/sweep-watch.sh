@@ -9,6 +9,7 @@ while true; do
   out=$("$HERE/sweep-check.sh" 2>&1); rc=$?
   date -u +%FT%H:%M:%SZ > "$DIR/heartbeat"
   if [ $rc -ne 0 ]; then out="sweep-check failed rc=$rc: $(echo "$out" | tail -3)"; fi
+  pruned=$("$HERE/cache-prune.sh" 2>&1); [ -z "$pruned" ] || out="${out:+$out$'\n'}$pruned"
   if [ -n "$out" ]; then
     n=$(echo "$out" | wc -l)
     msg="sweep-watch $(date -u +%H:%MZ), $n change line(s): $(echo "$out" | head -25 | tr '\n' ';' | cut -c1-1800)"
