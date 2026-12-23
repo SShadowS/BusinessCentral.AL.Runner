@@ -1,5 +1,5 @@
 //! A field assigned before a later call on a partial record, and Delete and Rename of a record whose row changed behind it (al-runner issue
-//! 11100; corpus PR 2503, datatypes/record/setloadfields/LateLoadAssignedFields.al, the same on every supported major). The test names carry
+//! 11100; corpus PR 2503, record/load-fields/LateLoadAssignedFields.al, the same on every supported major). The test names carry
 //! the letters of its cells.
 
 use al_builtins::native::Signal;

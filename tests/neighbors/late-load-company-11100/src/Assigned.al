@@ -1,5 +1,5 @@
 // A field assigned before a later call on a partial record, and writes through a record whose row changed behind it (al-runner issue 11100).
-// The names are the cells of corpus PR 2503, LateLoadAssignedFields.al.
+// The names start with the labels in the CLAIM lines of corpus PR 2503, LateLoadAssignedFields.al.
 table 53803 "NLL Assign Row"
 {
     DataClassification = SystemMetadata;
