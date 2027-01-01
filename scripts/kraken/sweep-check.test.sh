@@ -6,7 +6,7 @@ HERE=$(cd "$(dirname "$0")" && pwd); T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/state" "$T/handoff"
 cat > "$T/bin/gh" <<'STUB'
 #!/bin/bash
-case "$*" in *"is:pr"*) f=pr ;; *) f=issue ;; esac
+case "$*" in *"n=201"*) f=item ;; *"is:pr"*) f=pr ;; *) f=issue ;; esac
 cat "$FIXTURES/$f.json"
 STUB
 printf '#!/bin/bash\necho "d6dc7741df2fabc\trefs/heads/main"\n' > "$T/bin/git"
@@ -55,6 +55,18 @@ out=$("$HERE/sweep-check.sh"); echo "$out" | grep -q '^now: .*#103 OWED' || fail
 # A maintainer comment and a later one of ours between two sweeps: nothing is owed by the clock, but it was never shown.
 sed 's/2026-12-20T12:00/2026-12-20T15:00/; s/2026-12-20T13:00/2026-12-20T14:00/' "$T/pr.json" > "$T/pr2.json"; mv "$T/pr2.json" "$T/pr.json"
 out=$("$HERE/sweep-check.sh"); echo "$out" | grep -q '^now: .*#103 - last-maint=2026-12-20T14:00' || fail "maintainer comment hidden by our own next comment: $out"
+
+# An item of somebody else, listed in watch.txt: a reply and the merge show, an unchanged one is quiet.
+echo "aldevtools/BusinessCentral.AL.Runner 201" > "$T/state/watch.txt"
+item() { pr 201 "$1" | sed 's/{"data":{"search":{"issueCount":1,"nodes":\[\(.*\)\]}}}/{"data":{"repository":{"issueOrPullRequest":\1}}}/; s/"OPEN"/"'"$2"'"/' > "$T/item.json"; }
+item 2026-12-20T09:00:00Z OPEN; "$HERE/sweep-check.sh" | grep -q '^now: PR Runner#201 - ' || fail "watched item not listed"
+[ -z "$("$HERE/sweep-check.sh")" ] || fail "unchanged watched item printed"
+item 2026-12-20T11:00:00Z OPEN; "$HERE/sweep-check.sh" | grep -q '^now: PR Runner#201 OWED' || fail "reply on a watched item not shown"
+item 2026-12-20T09:30:00Z OPEN; "$HERE/sweep-check.sh" >/dev/null
+item 2026-12-20T09:30:00Z MERGED; "$HERE/sweep-check.sh" | grep -q '^now: PR Runner#201 .*state=MERGED' || fail "merge of a watched item not shown"
+echo '{"data":{"repository":{"issueOrPullRequest":null}}}' > "$T/item.json"
+out=$("$HERE/sweep-check.sh"); [ "$out" = "ERROR gh item aldevtools/BusinessCentral.AL.Runner 201" ] || fail "unreadable watched item: $out"
+rm "$T/state/watch.txt"
 
 # A failed search keeps the saved state: no was: lines, only the error.
 printf '#!/bin/bash\nexit 1\n' > "$T/bin/gh"

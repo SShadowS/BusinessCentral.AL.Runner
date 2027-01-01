@@ -1,6 +1,8 @@
 #!/bin/bash
 # sweep-check.sh: the orchestrator's /loop sweep as a script (TOOL-06). Prints only what changed since the last run.
-# State: $SWEEP_STATE_DIR (default ~/.cache/al-runtime/sweep-state). Read-only on GitHub: two GraphQL searches per run.
+# State: $SWEEP_STATE_DIR (default ~/.cache/al-runtime/sweep-state). Read-only on GitHub: four GraphQL searches per run.
+# The searches find only what our account opened. Items of others that we wait on go in $SWEEP_STATE_DIR/watch.txt, one
+# "<repo> <number>" per line: one more query each, and their merge or close shows as state=.
 #   --state   print the full current state instead of the difference
 set -euo pipefail
 DIR=${SWEEP_STATE_DIR:-$HOME/.cache/al-runtime/sweep-state}; mkdir -p "$DIR"
@@ -8,16 +10,15 @@ LAST=$DIR/last.txt
 # A private file per run: the watcher and a manual --state run may overlap (2026-12-21 08:47Z mangled a shared new.txt).
 NEW=$(mktemp "$DIR/new.XXXXXX"); trap 'rm -f "$NEW"' EXIT
 AUTHOR=${SWEEP_AUTHOR:-SShadowS}
-q='query($q:String!){search(query:$q,type:ISSUE,first:100){nodes{
-  ... on PullRequest{__typename number repository{name} state mergeable headRefOid
+fields='... on PullRequest{__typename number repository{name} state mergeable headRefOid
     commits(last:1){nodes{commit{statusCheckRollup{state} checkSuites(first:30){nodes{status}}}}}
     comments(last:20){nodes{author{login} createdAt}}}
   ... on Issue{__typename number repository{name} state
-    comments(last:20){nodes{author{login} createdAt}}}}}}'
-q=${q/search(query:\$q,type:ISSUE,first:100)\{/search(query:\$q,type:ISSUE,first:100)\{issueCount }
-for repo in aldevtools/BusinessCentral.AL.Runner aldevtools/BusinessCentral.AL.Language.Tests; do
- for kind in pr issue; do
-  gh api graphql -f q="repo:$repo author:$AUTHOR is:open is:$kind" -f query="$q" 2>/dev/null | python3 -c '
+    comments(last:20){nodes{author{login} createdAt}}}'
+q='query($q:String!){search(query:$q,type:ISSUE,first:100){issueCount nodes{'$fields'}}}'
+one='query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){issueOrPullRequest(number:$n){'$fields'}}}'
+# Reads one search answer and prints a line per item; $1 names it in the warning.
+rows() { python3 -c '
 import sys,json
 d=json.load(sys.stdin); me=sys.argv[1]
 # GitHub answers UNKNOWN while it recomputes mergeability after master moves: keep the saved value then.
@@ -48,10 +49,22 @@ for n in d["data"]["search"]["nodes"]:
         suites=(commit.get("checkSuites") or {}).get("nodes") or []
         if ci=="FAILURE" and any(c["status"]!="COMPLETED" for c in suites): ci+="+running"
         extra=" %s ci=%s head=%s"%(m,ci,n["headRefOid"][:8])
+    if n["state"]!="OPEN": extra+=" state="+n["state"]
     print("%s %s#%d %s last-maint=%s%s"%(kind,n["repository"]["name"].split(".")[-1],n["number"],owed,last[:16],extra))
-' "$AUTHOR" "$repo $kind" "$LAST" 2>/dev/null >> "$NEW" || echo "ERROR gh search $repo $kind" >> "$NEW"
+' "$AUTHOR" "$1" "$LAST" 2>/dev/null; }
+for repo in aldevtools/BusinessCentral.AL.Runner aldevtools/BusinessCentral.AL.Language.Tests; do
+ for kind in pr issue; do
+  gh api graphql -f q="repo:$repo author:$AUTHOR is:open is:$kind" -f query="$q" 2>/dev/null | rows "$repo $kind" >> "$NEW" || echo "ERROR gh search $repo $kind" >> "$NEW"
  done
 done
+if [ -f "$DIR/watch.txt" ]; then
+ while read -r repo number; do
+  [ -n "$number" ] || continue
+  gh api graphql -f o="${repo%/*}" -f r="${repo#*/}" -F n="$number" -f query="$one" 2>/dev/null </dev/null \
+   | jq -ce '{data:{search:{issueCount:1,nodes:[.data.repository.issueOrPullRequest // error("none")]}}}' 2>/dev/null \
+   | rows "$repo $number" >> "$NEW" || echo "ERROR gh item $repo $number" >> "$NEW"
+ done < "$DIR/watch.txt"
+fi
 echo "main $(git ls-remote https://github.com/aldevtools/BusinessCentral.AL.Runner.git refs/heads/main 2>/dev/null | cut -c1-12)" >> "$NEW"
 echo "coord-open $(kraken coord questions 2>/dev/null | python3 -c 'import sys,json; print(" ".join(sorted(q.get("id","?") for q in json.load(sys.stdin))))' 2>/dev/null)" >> "$NEW"
 # lethal relays land as LETHAL-* files at the top of the handoff folder; the newest one is enough to notice a new relay.
@@ -72,6 +85,7 @@ def echo(a,b):
     a,b=a.split(),b.split()
     if b[0] not in ("PR","IS") or b[2]=="OWED": return False
     if a[3]!=b[3]: return False  # a maintainer comment that our own next comment covers was never shown
+    if [x for x in a if x[:6]=="state="]!=[x for x in b if x[:6]=="state="]: return False  # merged or closed
     if b[0]=="IS": return True
     if b[4]=="CONFLICTING" and a[4]!=b[4]: return False
     return a[5]==b[5] and a[6]==b[6] or b[5] in ("ci=PENDING","ci=none")
