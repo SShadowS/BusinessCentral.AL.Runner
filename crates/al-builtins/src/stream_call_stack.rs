@@ -87,9 +87,8 @@ fn reads_as_text(b: &[u8]) -> bool {
 fn copies_mark_bytes(d: &[u8], from: usize, len: usize) -> bool {
     let overlaps = |mark: &[u8]| {
         let edge = mark.len() - 1;
-        d[from.saturating_sub(edge)..(from + len + edge).min(d.len())]
-            .windows(mark.len())
-            .any(|w| w == mark)
+        let around = &d[from.saturating_sub(edge)..(from + len + edge).min(d.len())];
+        memchr::memmem::find(around, mark).is_some()
     };
     len > 0 && (overlaps(CALL_STACK_MARK_BYTES) || overlaps(&(CALL_STACK_MARK as u16).to_le_bytes()))
 }
@@ -213,6 +212,26 @@ pub(crate) fn refuse_position(s: &InState, what: &str) -> Result<(), Signal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A copy takes bytes of a mark when one of its bytes is a byte of a mark, at every place and length of the copy.
+    #[test]
+    fn a_copy_takes_mark_bytes_where_it_overlaps_a_mark() {
+        let utf16 = (CALL_STACK_MARK as u16).to_le_bytes();
+        for mark in [CALL_STACK_MARK_BYTES, &utf16[..]] {
+            let content = [b"abcd", mark, b"efgh"].concat();
+            let (start, end) = (4, 4 + mark.len());
+            for from in 0..=content.len() {
+                for len in 0..=content.len() - from {
+                    let overlaps = len > 0 && from < end && from + len > start;
+                    assert_eq!(
+                        copies_mark_bytes(&content, from, len),
+                        overlaps,
+                        "{mark:?} from {from} len {len}"
+                    );
+                }
+            }
+        }
+    }
     use crate::library_kind::LibraryKind;
     use crate::native::tests::TestCtx;
     use crate::stream::{Encoding, copy_blob, copy_for_assignment, new_blob, write_bytes};
