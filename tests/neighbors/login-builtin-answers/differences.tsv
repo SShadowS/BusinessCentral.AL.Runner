@@ -1,0 +1,1 @@
+# What a login calls is looked up in a table, a stream copy searches the call stack mark with memmem, and a type test makes no copy of the type name. No test differs between main and the branch.

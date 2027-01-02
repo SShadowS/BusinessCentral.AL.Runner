@@ -23,6 +23,7 @@ use crate::Session;
 use al_builtins::builtin_id::BuiltinId;
 use al_builtins::platform::Virtual;
 use std::cell::Cell;
+use std::sync::LazyLock;
 
 /// Classes all of whose methods work on the values they are called on and given.
 const VALUES: &[&str] = &[
@@ -245,6 +246,14 @@ fn table_listed(kind: Virtual) -> bool {
     )
 }
 
+/// [`builtin_listed`] and [`names_declared`] of every builtin, by [`BuiltinId::index`]: both read the names, and a login
+/// makes thousands of calls.
+static ANSWERS: LazyLock<Vec<(bool, bool)>> = LazyLock::new(|| {
+    BuiltinId::all()
+        .map(|id| (builtin_listed(id), names_declared(id)))
+        .collect()
+});
+
 /// Whether the login that runs touched what this module does not list. Shared with the platform tables (`EventStats`).
 #[derive(Default)]
 pub(crate) struct LoginTouched {
@@ -276,10 +285,11 @@ impl LoginTouched {
     #[inline]
     pub(crate) fn note_builtin(&self, id: Option<BuiltinId>) {
         if self.on.get() {
-            if !id.is_some_and(builtin_listed) {
+            let (listed, declared) = id.map_or((false, false), |id| ANSWERS[id.index()]);
+            if !listed {
                 self.note_other();
             }
-            if id.is_some_and(names_declared) {
+            if declared {
                 self.note_declared();
             }
         }
@@ -317,5 +327,25 @@ impl Session {
     /// a field.
     pub fn login_names_declared(&self) -> bool {
         self.events.event_stats.login_touched.declared.get()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The table is read by the builtin's index: every id answers what its name answers.
+    #[test]
+    fn every_builtin_answers_by_index_what_its_name_answers() {
+        assert_eq!(ANSWERS.len(), BuiltinId::count());
+        for id in BuiltinId::all() {
+            assert_eq!(ANSWERS[id.index()], (builtin_listed(id), names_declared(id)), "{id}");
+        }
+        for (name, answer) in [
+            ("System.Evaluate#1", (true, true)),
+            ("NavApp.GetModuleInfo#1", (false, false)),
+        ] {
+            assert_eq!(ANSWERS[BuiltinId::must(name).index()], answer, "{name}");
+        }
     }
 }

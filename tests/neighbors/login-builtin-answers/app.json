@@ -1,0 +1,17 @@
+{
+  "id": "7f1f0c52-6a0e-4f0b-8a3d-5c2e9d41b7a6",
+  "name": "Neighbors login builtin answers",
+  "publisher": "al-runner neighbors",
+  "version": "1.0.0.0",
+  "platform": "27.0.0.0",
+  "application": "27.0.0.0",
+  "runtime": "16.0",
+  "target": "OnPrem",
+  "idRanges": [
+    {
+      "from": 50100,
+      "to": 50109
+    }
+  ],
+  "dependencies": []
+}

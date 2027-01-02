@@ -99,7 +99,8 @@
 //!   `crates/al-builtins/src/conv/mod.rs` `static CELLS`, `crates/al-builtins/src/features.rs` `static TABLE`,
 //!   `crates/al-builtins/src/native/registry.rs` `static TABLE`, `crates/al-builtins/src/page_handle.rs`
 //!   `static CLOSED_PAGE`, `crates/al-builtins/src/sysenum.rs` `static LIST`, `crates/al-vm/src/auto_format_writer.rs`
-//!   `static EVENTS`, `crates/al-vm/src/platform/fields.rs` `static WHY`, `static PACKAGE_WHY`,
+//!   `static EVENTS`, `crates/al-vm/src/login_touched.rs` `static ANSWERS`,
+//!   `crates/al-vm/src/platform/fields.rs` `static WHY`, `static PACKAGE_WHY`,
 //!   `crates/al-vm/src/platform/mod.rs` `static SHARED`, `crates/al-vm/src/refs.rs` `static C`,
 //!   `crates/al-vm/src/report_save/cells.rs` `static CELLS`, `crates/al-vm/src/dotnet/graph_mock.rs` `static CLASSES`:
 //!   run (tables of the program and the platform, the same for every session).
